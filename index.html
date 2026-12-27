@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City weather</title>
+<style>
+body { font: 16px system-ui; background: #eff5f6; color: #17354b; margin: 8vh auto; max-width: 850px; padding: 20px }
+main { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 16px }
+article { padding: 22px; background: white; border-radius: 14px; border-top: 4px solid #168573 }
+h2 { font-size: 20px; margin-top: 0 }
+strong { font-size: 34px }
+#status, a { color: #126659 }
+nav { display:flex; flex-wrap:wrap; gap:8px; margin:24px 0 }
+button { border:1px solid #bed4d5; border-radius:24px; background:white; color:#17354b; padding:10px 17px; font:inherit; cursor:pointer }
+button[aria-pressed=true] { background:#126659; color:white; border-color:#126659 }
+button:focus-visible { outline:3px solid #eea922; outline-offset:2px }
+article { box-shadow:0 6px 18px #17354b0b }
+article:only-child { padding:32px }
+article:only-child strong { font-size:54px }
+</style>
+<h1>City weather</h1>
+<p id="status">Connecting…</p>
+<nav aria-label="Choose city"></nav>
+<main aria-live="polite">Waiting for weather data…</main>
+<p id="updated"></p>
+<a href="https://open-meteo.com/">Weather by Open-Meteo</a>
+<script src="https://js.pusher.com/8.4.0/pusher.min.js"></script>
+<script>
+const statusLine = document.querySelector('#status');
+const clock = time => time ? new Date(time).toLocaleTimeString('en-IN',
+  {timeZone: 'Asia/Kolkata', hour12: false}) + ' IST' : '—';
+
+let latest;
+let selected = 'All cities';
+const menu = document.querySelector('nav');
+
+function show(batch) {
+  if (!batch || (latest && Date.parse(batch.sent) < Date.parse(latest.sent))) return;
+  latest = batch;
+  const names = ['All cities', ...batch.cities.map(row => row.city)];
+  if (!names.includes(selected)) selected = 'All cities';
+  if (menu.dataset.names !== names.join(',')) {
+    menu.replaceChildren();
+    menu.dataset.names = names.join(',');
+    for (const name of names) {
+      const button = document.createElement('button');
+      button.textContent = name;
+      button.onclick = () => {
+        selected = name;
+        show(latest);
+      };
+      menu.append(button);
+    }
+  }
+  for (const button of menu.children) {
+    button.setAttribute('aria-pressed', button.textContent === selected);
+  }
+  const main = document.querySelector('main');
+  main.replaceChildren();
+  for (const row of batch.cities) {
+    if (selected !== 'All cities' && row.city !== selected) continue;
+    const card = document.createElement('article');
+    card.innerHTML = '<h2></h2><strong></strong><p></p><small></small>';
+    card.querySelector('h2').textContent = row.city;
+    card.querySelector('strong').textContent = row.temperature == null ? '—' : row.temperature + ' °C';
+    card.querySelector('p').textContent = 'Wind ' + (row.wind == null ? '—' : row.wind + ' km/h');
+    card.querySelector('small').textContent = 'Observed ' + clock(row.time);
+    main.append(card);
+  }
+  document.querySelector('#updated').textContent = 'Last update ' + clock(batch.sent);
+}
+
+async function start() {
+  const response = await fetch('/snapshot', {cache: 'no-store'});
+  const data = response.status === 404
+    ? {key: (await (await fetch('/config')).json()).key, latest: await (await fetch('/latest')).json()}
+    : await response.json();
+  show(data.latest);
+  if (!data.key) {
+    statusLine.textContent = 'Local preview';
+    setInterval(async () => show(await (await fetch('/latest')).json()), 3000);
+    return;
+  }
+  const client = new Pusher(data.key, {
+    wsHost: 'ws-uk.pingloop.dev', wsPort: 443, wssPort: 443,
+    forceTLS: true, enabledTransports: ['ws', 'wss'], cluster: 'global'
+  });
+  client.connection.bind('state_change', state => statusLine.textContent = state.current);
+  const channel = client.subscribe('weather');
+  let timer;
+  channel.bind('weather-update', batch => {
+    show(batch);
+    statusLine.textContent = 'Live via Pingloop';
+    clearTimeout(timer);
+    timer = setTimeout(() => statusLine.textContent = 'Waiting for updates', 75000);
+  });
+}
+start().catch(() => statusLine.textContent = 'Connection failed. Check the server and reload.');
+</script>
+</html>
